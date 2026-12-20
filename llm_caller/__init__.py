@@ -2,10 +2,10 @@
 
 Everything is configured by environment; nothing here is hardcoded:
 
-    ANTHROPIC_API_KEY   the feature switch — any value turns calls on
-    ANTHROPIC_BASE_URL  where calls go (default https://api.anthropic.com;
+    LLM_API_KEY   the feature switch — any value turns calls on
+    LLM_BASE_URL  where calls go (default https://api.anthropic.com;
                         on the home stack, the mini's Splash server)
-    LLM_MODEL           the model id the endpoint serves (e.g. qwen4-35b-a3b)
+    LLM_MODEL     the model id the endpoint serves (e.g. qwen4-35b-a3b)
 
 Transport only — prompts, tools and fallbacks stay with each app. Calls are
 sequential (no Batches API), so the local server and Anthropic cloud behave
@@ -25,13 +25,13 @@ class LLMError(Exception):
 
 
 def endpoint() -> str:
-    """Where calls go: ANTHROPIC_BASE_URL, or Anthropic's cloud API."""
-    return os.getenv("ANTHROPIC_BASE_URL", DEFAULT_BASE_URL)
+    """Where calls go: LLM_BASE_URL, or Anthropic's cloud API."""
+    return os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL)
 
 
 def enabled() -> bool:
     """True when an API key is set — the apps' feature switch."""
-    return bool(os.getenv("ANTHROPIC_API_KEY"))
+    return bool(os.getenv("LLM_API_KEY"))
 
 
 def model(default: str | None = None) -> str:
@@ -44,9 +44,9 @@ def model(default: str | None = None) -> str:
 
 def client() -> anthropic.Anthropic:
     """A configured client for endpoint(); LLMError when no key is set."""
-    api_key = os.getenv("ANTHROPIC_API_KEY")
+    api_key = os.getenv("LLM_API_KEY")
     if not api_key:
-        raise LLMError("ANTHROPIC_API_KEY is not set")
+        raise LLMError("LLM_API_KEY is not set")
     return anthropic.Anthropic(api_key=api_key, base_url=endpoint())
 
 

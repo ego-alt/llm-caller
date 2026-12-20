@@ -12,19 +12,19 @@ from llm_caller import LLMError, complete, enabled, endpoint, model, tool_input
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "LLM_MODEL"):
+    for var in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL"):
         monkeypatch.delenv(var, raising=False)
 
 
 def test_enabled_follows_the_api_key(monkeypatch):
     assert not enabled()
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setenv("LLM_API_KEY", "k")
     assert enabled()
 
 
 def test_endpoint_defaults_to_anthropic(monkeypatch):
     assert endpoint() == "https://api.anthropic.com"
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://100.121.233.21:8000")
+    monkeypatch.setenv("LLM_BASE_URL", "http://100.121.233.21:8000")
     assert endpoint() == "http://100.121.233.21:8000"
 
 
@@ -38,13 +38,13 @@ def test_model_prefers_env_then_default(monkeypatch):
 
 
 def test_client_without_a_key_raises():
-    with pytest.raises(LLMError, match="ANTHROPIC_API_KEY"):
+    with pytest.raises(LLMError, match="LLM_API_KEY"):
         llm_caller.client()
 
 
 def test_client_reads_key_and_endpoint(monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://localhost:9999")
+    monkeypatch.setenv("LLM_API_KEY", "k")
+    monkeypatch.setenv("LLM_BASE_URL", "http://localhost:9999")
     c = llm_caller.client()
     assert c.base_url.host == "localhost"
     assert c.base_url.port == 9999
