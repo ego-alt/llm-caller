@@ -1,7 +1,7 @@
 [project]
 name = "llm-caller"
 version = "0.1.0"
-description = "Shared LLM transport for the home stack: one env-configured Anthropic-SDK client for the local server and the cloud"
+description = "The home stack's one LLM client: env-configured, with a timeout and a cool-off when the server stops answering"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["anthropic>=0.45.2,<1"]

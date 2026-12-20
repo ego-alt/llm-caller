@@ -1,90 +1,161 @@
 """One configured LLM client for the home stack's apps.
 
-Everything is configured by environment; nothing here is hardcoded:
+Configured by environment, read on every call (an .env change needs no code change):
 
-    LLM_API_KEY   the feature switch — any value turns calls on
-    LLM_BASE_URL  where calls go (default https://api.anthropic.com;
-                        on the home stack, the mini's Splash server)
-    LLM_MODEL     the model id the endpoint serves (e.g. qwen4-35b-a3b)
+    LLM_API_KEY   the key the server takes
+    LLM_MODEL     the model id it serves (e.g. qwen4-35b-a3b)
+    LLM_BASE_URL  where calls go: on the home stack, the mini's Splash server
+                  (unset, Anthropic's API)
 
-Transport only — prompts, tools and fallbacks stay with each app. Calls are
-sequential (no Batches API), so the local server and Anthropic cloud behave
-the same; the Anthropic SDK speaks both, and Splash serves /v1/messages.
+    import llm_caller
+    if llm_caller.enabled():
+        answer = llm_caller.text(llm_caller.complete(messages=[{"role": "user", "content": "Hi"}]))
+
+Transport only: prompts, tools and fallbacks stay with each app. The client is
+the Anthropic SDK, which speaks Splash's /v1/messages.
+
+A server that's off or swamped mustn't hold anyone up. Each call waits at most
+TIMEOUT seconds for its answer unless the caller asks for longer, and after
+FAILURES calls in a row that don't reach it, calls fail at once for COOL_OFF
+seconds before it's tried again (`available()` says which).
 """
 from __future__ import annotations
 
+import functools
 import os
+import threading
+import time
+from dataclasses import dataclass
 
 import anthropic
 
-DEFAULT_BASE_URL = "https://api.anthropic.com"
+ANTHROPIC_API = "https://api.anthropic.com"
+TIMEOUT = 60.0          # seconds to wait for an answer; batch tools pass longer
+CONNECT_TIMEOUT = 5.0   # seconds to reach the server at all
+MAX_RETRIES = 1
+FAILURES = 3            # calls in a row that don't reach the server...
+COOL_OFF = 300.0        # ...and then this long without trying it
 
 
 class LLMError(Exception):
-    """Any LLM failure an app turns into a friendly error or a fallback."""
+    """Any failure; an app turns it into a friendly error or a fallback."""
 
 
-def endpoint() -> str:
-    """Where calls go: LLM_BASE_URL, or Anthropic's cloud API."""
-    return os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL)
+@dataclass(frozen=True)
+class Settings:
+    """What the environment says."""
+
+    api_key: str
+    model: str
+    base_url: str
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        return cls(
+            api_key=os.getenv("LLM_API_KEY", ""),
+            model=os.getenv("LLM_MODEL", ""),
+            base_url=os.getenv("LLM_BASE_URL") or ANTHROPIC_API,
+        )
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.api_key and self.model)
+
+
+class _CoolOff:
+    """Counts the calls in a row that didn't reach the server; after FAILURES of
+    them, says to leave it alone for COOL_OFF seconds."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._misses = 0
+        self._until = 0.0
+
+    def remaining(self) -> float:
+        """Seconds still to leave it alone (0: calls may go)."""
+        return max(0.0, self._until - time.monotonic())
+
+    def record(self, *, reached: bool) -> None:
+        with self._lock:
+            self._misses = 0 if reached else self._misses + 1
+            if self._misses >= FAILURES:
+                self._misses, self._until = 0, time.monotonic() + COOL_OFF
+
+
+_cool_off = _CoolOff()
+
+
+def settings() -> Settings:
+    return Settings.from_env()
 
 
 def enabled() -> bool:
-    """True when an API key is set — the apps' feature switch."""
-    return bool(os.getenv("LLM_API_KEY"))
+    """Calls are configured: LLM_API_KEY and LLM_MODEL are both set."""
+    return settings().enabled
 
 
-def model(default: str | None = None) -> str:
-    """The model to call: LLM_MODEL, else `default`, else LLMError."""
-    name = os.getenv("LLM_MODEL") or default
-    if not name:
-        raise LLMError("LLM_MODEL is not set")
-    return name
-
-
-def client() -> anthropic.Anthropic:
-    """A configured client for endpoint(); LLMError when no key is set."""
-    api_key = os.getenv("LLM_API_KEY")
-    if not api_key:
-        raise LLMError("LLM_API_KEY is not set")
-    return anthropic.Anthropic(api_key=api_key, base_url=endpoint())
+def available() -> bool:
+    """Calls are configured and the server isn't being left alone."""
+    return enabled() and not _cool_off.remaining()
 
 
 def complete(
     *,
-    system: str | None = None,
     messages: list,
+    system: str | None = None,
     max_tokens: int = 1000,
-    temperature: float = 0.7,
+    temperature: float | None = None,
     tools: list | None = None,
     tool_choice: dict | None = None,
+    model: str | None = None,
+    timeout: float = TIMEOUT,
 ):
-    """One sequential messages.create call; SDK errors become LLMError.
-
-    The model is resolved per call, so an LLM_MODEL change applies without a
-    restart. Returns the SDK's Message.
-    """
-    kwargs: dict = {
-        "model": model(),
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": temperature,
-    }
-    if system is not None:
-        kwargs["system"] = system
-    if tools is not None:
-        kwargs["tools"] = tools
-    if tool_choice is not None:
-        kwargs["tool_choice"] = tool_choice
+    """One messages.create call (LLM_MODEL unless `model` is given); returns the
+    SDK's Message. Arguments left as None aren't sent, so the server's defaults
+    apply. Any failure is an LLMError."""
+    s = settings()
+    model = model or s.model
+    if not s.api_key or not model:
+        raise LLMError("LLM_API_KEY is not set" if not s.api_key else "LLM_MODEL is not set")
+    if wait := _cool_off.remaining():
+        raise LLMError(f"{s.base_url} isn't answering; trying it again in {wait:.0f}s")
+    optional = {"system": system, "temperature": temperature, "tools": tools, "tool_choice": tool_choice}
+    request = {"model": model, "messages": messages, "max_tokens": max_tokens}
+    request |= {name: value for name, value in optional.items() if value is not None}
     try:
-        return client().messages.create(**kwargs)
+        message = _client(s.api_key, s.base_url, float(timeout)).messages.create(**request)
     except anthropic.AnthropicError as e:
+        _cool_off.record(reached=not _unreachable(e))
         raise LLMError(str(e)) from e
+    _cool_off.record(reached=True)
+    return message
+
+
+def text(message) -> str:
+    """The message's text blocks, joined (a local model's thinking block is left out)."""
+    return "".join(b.text for b in _blocks(message) if getattr(b, "type", None) == "text")
 
 
 def tool_input(message, name: str) -> dict | None:
     """The input of the first tool_use block called `name`, or None."""
-    for block in getattr(message, "content", None) or []:
-        if getattr(block, "type", None) == "tool_use" and block.name == name:
-            return block.input
-    return None
+    return next((b.input for b in _blocks(message) if getattr(b, "type", None) == "tool_use" and b.name == name), None)
+
+
+@functools.lru_cache(maxsize=8)
+def _client(api_key: str, base_url: str, timeout: float) -> anthropic.Anthropic:
+    """One SDK client per setting, reused (it keeps its connections open)."""
+    return anthropic.Anthropic(
+        api_key=api_key,
+        base_url=base_url,
+        timeout=anthropic.Timeout(timeout, connect=CONNECT_TIMEOUT),
+        max_retries=MAX_RETRIES,
+    )
+
+
+def _unreachable(e: anthropic.AnthropicError) -> bool:
+    """The server is off, unreachable, too slow or failing (5xx), not refusing a bad request."""
+    return isinstance(e, anthropic.APIConnectionError) or (isinstance(e, anthropic.APIStatusError) and e.status_code >= 500)
+
+
+def _blocks(message) -> list:
+    return getattr(message, "content", None) or []
