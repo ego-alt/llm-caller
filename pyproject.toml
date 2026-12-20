@@ -1,0 +1,18 @@
+[project]
+name = "llm-caller"
+version = "0.1.0"
+description = "Shared LLM transport for the home stack: one env-configured Anthropic-SDK client for the local server and the cloud"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["anthropic>=0.45.2,<1"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["uv_build>=0.9.0,<0.10.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+module-name = "llm_caller"
