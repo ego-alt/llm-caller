@@ -22,7 +22,6 @@ All three are required. Without them `enabled()` is false and every call raises
 |---|---|
 | `complete(messages=..., system=, max_tokens=1000, temperature=, tools=, tool_choice=, model=, timeout=)` | One answer, whole: the SDK's `Message` |
 | `stream(messages=..., system=, max_tokens=1000, temperature=, model=, timeout=)` | The answer's text in pieces, as it's written; closing the generator ends the request |
-| `text(message)` | A whole answer's text |
 | `tool_input(message, name)` | The input of the tool call `name`, or `None` |
 | `enabled()` | Whether the three settings are set |
 | `available()` | Whether it's enabled and not cooling off (below) |
@@ -37,7 +36,6 @@ kind of `LLMError` worth trying again later.
 import llm_caller
 
 if llm_caller.enabled():
-    print(llm_caller.text(llm_caller.complete(messages=[{"role": "user", "content": "Say OK"}])))
     for piece in llm_caller.stream(messages=[{"role": "user", "content": "Tell me about tides"}]):
         print(piece, end="")
 ```

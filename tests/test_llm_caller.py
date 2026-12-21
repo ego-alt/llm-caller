@@ -16,7 +16,6 @@ from llm_caller import (
     enabled,
     settings,
     stream,
-    text,
     tool_input,
 )
 
@@ -165,12 +164,11 @@ def test_server_errors_count_and_any_answer_starts_the_count_again(client):
     assert available(), "the 400 was an answer: two in a row since"
 
 
-def test_text_and_tool_input():
+def test_tool_input():
     message = SimpleNamespace(content=[
         SimpleNamespace(type="text", text="Hello, "),
         SimpleNamespace(type="tool_use", name="t", input={"a": 1}),
         SimpleNamespace(type="text", text="world"),
     ])
-    assert text(message) == "Hello, world"
     assert tool_input(message, "t") == {"a": 1}
-    assert tool_input(message, "other") is None and text(SimpleNamespace(content=None)) == ""
+    assert tool_input(message, "other") is None and tool_input(SimpleNamespace(content=None), "t") is None

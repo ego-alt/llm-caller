@@ -10,7 +10,8 @@ Calls are on when all three are set (`enabled()`).
 
     import llm_caller
     if llm_caller.enabled():
-        answer = llm_caller.text(llm_caller.complete(messages=[{"role": "user", "content": "Hi"}]))
+        for piece in llm_caller.stream(messages=[{"role": "user", "content": "Hi"}]):
+            print(piece, end="")
 
 Transport only: prompts, tools and fallbacks stay with each app. The client is
 the Anthropic SDK, which speaks Splash's /v1/messages, streamed or not.
@@ -141,14 +142,10 @@ def stream(
         yield from events.text_stream
 
 
-def text(message) -> str:
-    """The message's text blocks, joined."""
-    return "".join(b.text for b in _blocks(message) if getattr(b, "type", None) == "text")
-
-
 def tool_input(message, name: str) -> dict | None:
     """The input of the first tool_use block called `name`, or None."""
-    return next((b.input for b in _blocks(message) if getattr(b, "type", None) == "tool_use" and b.name == name), None)
+    blocks = getattr(message, "content", None) or []
+    return next((b.input for b in blocks if getattr(b, "type", None) == "tool_use" and b.name == name), None)
 
 
 def _prepare(model: str | None, timeout: float, **fields) -> tuple[anthropic.Anthropic, dict]:
@@ -182,7 +179,3 @@ def _calling():
 def _unreachable(e: anthropic.AnthropicError) -> bool:
     """The server is off, unreachable, too slow or failing (5xx), not refusing a bad request."""
     return isinstance(e, anthropic.APIConnectionError) or (isinstance(e, anthropic.APIStatusError) and e.status_code >= 500)
-
-
-def _blocks(message) -> list:
-    return getattr(message, "content", None) or []
