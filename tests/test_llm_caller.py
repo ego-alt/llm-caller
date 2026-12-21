@@ -1,4 +1,4 @@
-"""Unit tests for the shared LLM transport. The SDK is faked; no network."""
+"""Unit tests for the shared LLM transport. The SDK client is faked; no network."""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -14,27 +14,31 @@ from llm_caller import (
     complete,
     enabled,
     settings,
+    stream,
     text,
     tool_input,
 )
 
+SETTINGS = {"LLM_BASE_URL": "http://mini:8000", "LLM_API_KEY": "k", "LLM_MODEL": "test-model"}
+
 
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
-    for var in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL"):
+    for var in SETTINGS:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(llm_caller, "_cool_off", llm_caller._CoolOff())
 
 
 @pytest.fixture
-def create(monkeypatch):
-    """A configured caller whose SDK client is a fake; returns the fake's messages.create."""
-    monkeypatch.setenv("LLM_API_KEY", "k")
-    monkeypatch.setenv("LLM_MODEL", "test-model")
-    client = MagicMock()
-    client.messages.create.return_value = SimpleNamespace(content=[])
-    monkeypatch.setattr(llm_caller, "_client", lambda *a: client)
-    return client.messages.create
+def client(monkeypatch):
+    """A configured caller whose SDK client is a fake."""
+    for var, value in SETTINGS.items():
+        monkeypatch.setenv(var, value)
+    fake = MagicMock()
+    fake.messages.create.return_value = SimpleNamespace(content=[])
+    fake.messages.stream.return_value.__enter__.return_value.text_stream = iter(["Hel", "lo"])
+    monkeypatch.setattr(llm_caller.anthropic, "Anthropic", lambda **kw: fake)
+    return fake
 
 
 def _unreachable():
@@ -52,72 +56,94 @@ def _fail(times):
             complete(messages=[])
 
 
-def test_settings_come_from_the_environment(monkeypatch):
-    assert settings().base_url == "https://api.anthropic.com" and not enabled()
+def test_settings_need_all_three(monkeypatch):
+    assert not enabled()
     monkeypatch.setenv("LLM_API_KEY", "k")
-    assert not enabled(), "a key alone isn't enough"
     monkeypatch.setenv("LLM_MODEL", "qwen4-35b-a3b")
+    assert not enabled(), "no server: nothing goes to a default one"
     monkeypatch.setenv("LLM_BASE_URL", "http://100.121.233.21:8000")
-    assert settings() == llm_caller.Settings("k", "qwen4-35b-a3b", "http://100.121.233.21:8000")
+    assert settings() == llm_caller.Settings("http://100.121.233.21:8000", "k", "qwen4-35b-a3b")
     assert enabled() and available()
 
 
-@pytest.mark.parametrize("missing", ["LLM_API_KEY", "LLM_MODEL"])
-def test_complete_says_what_isnt_set(create, monkeypatch, missing):
+@pytest.mark.parametrize("missing", list(SETTINGS))
+def test_calls_say_what_isnt_set(client, monkeypatch, missing):
     monkeypatch.delenv(missing)
     with pytest.raises(LLMError, match=missing):
         complete(messages=[])
-    assert not create.called
+    with pytest.raises(LLMError, match=missing):
+        next(stream(messages=[]))
+    assert not client.messages.create.called and not client.messages.stream.called
 
 
-def test_the_sdk_client_has_the_timeouts_and_is_reused():
-    c = llm_caller._client("k", "http://localhost:9999", 30.0)
-    assert (c.base_url.host, c.base_url.port) == ("localhost", 9999)
-    assert (c.timeout.read, c.timeout.connect, c.max_retries) == (30.0, llm_caller.CONNECT_TIMEOUT, llm_caller.MAX_RETRIES)
-    assert llm_caller._client("k", "http://localhost:9999", 30.0) is c
+def test_the_sdk_client_has_the_timeouts_and_no_retries(monkeypatch):
+    for var, value in SETTINGS.items():
+        monkeypatch.setenv(var, value)
+    c, request = llm_caller._prepare(None, 30, messages=[], system=None)
+    assert (c.base_url.host, c.base_url.port) == ("mini", 8000)
+    assert (c.timeout.read, c.timeout.connect, c.max_retries) == (30, llm_caller.CONNECT_TIMEOUT, 0)
+    assert request == {"model": "test-model", "messages": []}
 
 
-def test_complete_sends_only_what_is_given(create):
+def test_complete_sends_only_what_is_given(client):
     complete(system="s", messages=[{"role": "user", "content": "u"}])
-    assert create.call_args.kwargs == {"model": "test-model", "system": "s", "messages": [{"role": "user", "content": "u"}], "max_tokens": 1000}
+    assert client.messages.create.call_args.kwargs == {"model": "test-model", "system": "s", "messages": [{"role": "user", "content": "u"}], "max_tokens": 1000}
 
 
-def test_complete_passes_tools_temperature_and_a_model_of_its_own(create):
+def test_complete_passes_tools_temperature_and_a_model_of_its_own(client):
     tools, choice = [{"name": "t", "input_schema": {}}], {"type": "tool", "name": "t"}
     complete(messages=[], tools=tools, tool_choice=choice, temperature=0, model="other")
-    kw = create.call_args.kwargs
+    kw = client.messages.create.call_args.kwargs
     assert (kw["tools"], kw["tool_choice"], kw["temperature"], kw["model"]) == (tools, choice, 0, "other")
 
 
-def test_errors_become_llm_errors(create):
-    create.side_effect = anthropic.AnthropicError("boom")
+def test_stream_yields_the_pieces_and_closes_the_request(client):
+    assert list(stream(system="s", messages=[])) == ["Hel", "lo"]
+    assert client.messages.stream.call_args.kwargs == {"model": "test-model", "system": "s", "messages": [], "max_tokens": 1000}
+    assert client.messages.stream.return_value.__exit__.called
+    assert client.__exit__.called
+
+
+def test_stopping_a_stream_early_closes_the_request(client):
+    pieces = stream(messages=[])
+    assert next(pieces) == "Hel"
+    pieces.close()
+    assert client.messages.stream.return_value.__exit__.called
+
+
+def test_errors_become_llm_errors(client):
+    client.messages.create.side_effect = anthropic.AnthropicError("boom")
     with pytest.raises(LLMError, match="boom"):
         complete(messages=[])
+    client.messages.stream.side_effect = _unreachable()
+    with pytest.raises(LLMError, match="Connection error"):
+        list(stream(messages=[]))
 
 
-def test_a_server_that_stops_answering_is_left_alone_for_a_while(create, monkeypatch):
-    create.side_effect = _unreachable()
+def test_a_server_that_stops_answering_is_left_alone_for_a_while(client, monkeypatch):
+    client.messages.create.side_effect = _unreachable()
     _fail(llm_caller.FAILURES)
-    assert create.call_count == llm_caller.FAILURES and not available()
+    assert client.messages.create.call_count == llm_caller.FAILURES and not available()
     with pytest.raises(LLMError, match="isn't answering"):
         complete(messages=[])
-    assert create.call_count == llm_caller.FAILURES, "not tried while it's left alone"
+    with pytest.raises(LLMError, match="isn't answering"):
+        next(stream(messages=[]))
+    assert client.messages.create.call_count == llm_caller.FAILURES and not client.messages.stream.called
 
     monkeypatch.setattr(llm_caller._cool_off, "_until", 0.0)   # the cool-off is over
-    create.side_effect = None
+    client.messages.create.side_effect = None
     complete(messages=[])
     assert available()
 
 
-def test_server_errors_count_and_any_answer_starts_the_count_again(create):
-    create.side_effect = [_status(503), _status(500), _status(400), _status(502), _status(502)]
+def test_server_errors_count_and_any_answer_starts_the_count_again(client):
+    client.messages.create.side_effect = [_status(503), _status(500), _status(400), _status(502), _status(502)]
     _fail(5)
     assert available(), "the 400 was an answer: two in a row since"
 
 
 def test_text_and_tool_input():
     message = SimpleNamespace(content=[
-        SimpleNamespace(type="thinking", thinking="hmm"),
         SimpleNamespace(type="text", text="Hello, "),
         SimpleNamespace(type="tool_use", name="t", input={"a": 1}),
         SimpleNamespace(type="text", text="world"),
