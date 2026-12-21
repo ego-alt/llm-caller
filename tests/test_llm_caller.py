@@ -10,6 +10,7 @@ import pytest
 import llm_caller
 from llm_caller import (
     LLMError,
+    Unreachable,
     available,
     complete,
     enabled,
@@ -134,6 +135,28 @@ def test_a_server_that_stops_answering_is_left_alone_for_a_while(client, monkeyp
     client.messages.create.side_effect = None
     complete(messages=[])
     assert available()
+
+
+def test_no_answer_is_unreachable_and_a_refusal_isnt(client, monkeypatch):
+    for error in (_unreachable(), _status(503)):
+        client.messages.create.side_effect = error
+        with pytest.raises(Unreachable):
+            complete(messages=[])
+    client.messages.create.side_effect = _status(400)
+    with pytest.raises(LLMError) as refused:
+        complete(messages=[])
+    assert not isinstance(refused.value, Unreachable)
+    monkeypatch.delenv("LLM_MODEL")
+    with pytest.raises(LLMError) as not_set_up:
+        complete(messages=[])
+    assert not isinstance(not_set_up.value, Unreachable)
+
+
+def test_cooling_off_is_unreachable(client):
+    client.messages.create.side_effect = _unreachable()
+    _fail(llm_caller.FAILURES)
+    with pytest.raises(Unreachable, match="isn't answering"):
+        complete(messages=[])
 
 
 def test_server_errors_count_and_any_answer_starts_the_count_again(client):

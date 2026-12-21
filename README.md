@@ -29,7 +29,9 @@ All three are required. Without them `enabled()` is false and every call raises
 | `settings()` | The three settings |
 
 Arguments left as `None` aren't sent, so the server's defaults apply. `model`
-overrides `LLM_MODEL` for one call. Every failure raises `LLMError`.
+overrides `LLM_MODEL` for one call. Every failure raises `LLMError`; when the
+server gave no answer (off, timed out, 5xx, cooling off) it's `Unreachable`, a
+kind of `LLMError` worth trying again later.
 
 ```python
 import llm_caller

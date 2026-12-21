@@ -42,6 +42,12 @@ class LLMError(Exception):
     """Any failure; an app turns it into a friendly error or a fallback."""
 
 
+class Unreachable(LLMError):
+    """The server gave no answer: it's off, unreachable, too slow, failing (5xx),
+    or being left alone after failures. Worth trying again later, unlike any other
+    LLMError (calls not set up, or a request it refused)."""
+
+
 @dataclass(frozen=True)
 class Settings:
     """What the environment says."""
@@ -155,7 +161,7 @@ def _prepare(model: str | None, timeout: float, **fields) -> tuple[anthropic.Ant
         if not value:
             raise LLMError(f"{name} is not set")
     if wait := _cool_off.remaining():
-        raise LLMError(f"{s.base_url} isn't answering; trying it again in {wait:.0f}s")
+        raise Unreachable(f"{s.base_url} isn't answering; trying it again in {wait:.0f}s")
     client = anthropic.Anthropic(api_key=s.api_key, base_url=s.base_url, max_retries=0,
                                  timeout=anthropic.Timeout(timeout, connect=CONNECT_TIMEOUT))
     return client, {"model": model} | {name: value for name, value in fields.items() if value is not None}
@@ -167,8 +173,9 @@ def _calling():
     try:
         yield
     except anthropic.AnthropicError as e:
-        _cool_off.record(reached=not _unreachable(e))
-        raise LLMError(str(e)) from e
+        unreachable = _unreachable(e)
+        _cool_off.record(reached=not unreachable)
+        raise (Unreachable if unreachable else LLMError)(str(e)) from e
     _cool_off.record(reached=True)
 
 
