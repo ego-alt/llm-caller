@@ -1,82 +1,65 @@
 # llm-caller
 
-One configured LLM client for the home stack's apps (library, tapes,
-situation's tools), so pointing them at a different model is an `.env` edit,
-not a code change. Today that's qwen on the Mac mini's
-[Splash](https://github.com/incoai/splash) server.
+The home stack's LLM client. Library, tapes and situation's tools call the model
+through it, so changing the model is an `.env` edit. The model is qwen on the
+Mac mini's [Splash](https://github.com/incoai/splash) server, through its
+Anthropic-compatible `/v1/messages`.
 
-Everything is configured by environment, and calls are on only when all three
-are set (`enabled()`):
+## Settings
 
-| Variable | Does |
+| Variable | Value |
 |---|---|
-| `LLM_BASE_URL` | The model server: the mini, `http://100.121.233.21:8000` over Tailscale |
-| `LLM_API_KEY` | The key it takes (Splash's is in `~/splash/api-key` on the mini) |
-| `LLM_MODEL` | The model id it serves, e.g. `qwen4-35b-a3b` |
+| `LLM_BASE_URL` | The model server: `http://100.121.233.21:8000` (the mini, over Tailscale) |
+| `LLM_API_KEY` | Its key (on the mini: `~/splash/api-key`) |
+| `LLM_MODEL` | The model it serves, e.g. `qwen4-35b-a3b` |
 
-There's no default server, so nothing is sent anywhere you didn't name.
-Splash serves Anthropic's Messages API (`/v1/messages`, streamed or not), so the
-client is the Anthropic SDK, pinned to the 0.x line (`anthropic>=0.45.2,<1`):
-SDK 1.x and later dropped `temperature`.
+All three are required. Without them `enabled()` is false and every call raises
+`LLMError`; there is no default server.
 
-## When the server is off or busy
+## API
 
-The mini can be asleep, off or busy, and nobody should wait on it for long:
+| Function | Returns |
+|---|---|
+| `complete(messages=..., system=, max_tokens=1000, temperature=, tools=, tool_choice=, model=, timeout=)` | One answer, whole: the SDK's `Message` |
+| `stream(messages=..., system=, max_tokens=1000, temperature=, model=, timeout=)` | The answer's text in pieces, as it's written; closing the generator ends the request |
+| `text(message)` | A whole answer's text |
+| `tool_input(message, name)` | The input of the tool call `name`, or `None` |
+| `enabled()` | Whether the three settings are set |
+| `available()` | Whether it's enabled and not cooling off (below) |
+| `settings()` | The three settings |
 
-- Each call waits at most a minute for its answer (`TIMEOUT`), or, streamed,
-  for its next words, and 5 seconds to reach the server at all. Nothing is
-  retried. A caller passes `timeout=` for longer or shorter.
-- After 3 calls in a row that don't reach the server (it's off, too slow, or
-  answers with a 5xx), calls fail at once for 5 minutes, then it's tried again.
-  `available()` is false meanwhile, so a batch can stop instead of failing
-  track by track. A bad request (a 4xx) doesn't count.
-
-Any failure is an `LLMError`; apps turn it into a friendly error or a
-deterministic fallback.
-
-## Use
+Arguments left as `None` aren't sent, so the server's defaults apply. `model`
+overrides `LLM_MODEL` for one call. Every failure raises `LLMError`.
 
 ```python
 import llm_caller
 
 if llm_caller.enabled():
-    message = llm_caller.complete(
-        system="You are concise.",
-        messages=[{"role": "user", "content": "Say OK"}],
-    )
-    print(llm_caller.text(message))
-
+    print(llm_caller.text(llm_caller.complete(messages=[{"role": "user", "content": "Say OK"}])))
     for piece in llm_caller.stream(messages=[{"role": "user", "content": "Tell me about tides"}]):
-        print(piece, end="", flush=True)
+        print(piece, end="")
 ```
 
-- `complete()` returns the whole answer; `stream()` yields its text as the
-  model writes it, and closing the generator early ends the request. Both
-  send only what they're given (the server's defaults apply to the rest), and
-  `model=` picks a model other than `LLM_MODEL`.
-- `text(message)` joins a whole answer's text blocks; for structured output,
-  pass `tools`/`tool_choice` to `complete()` and read the answer with
-  `tool_input(message, "name")`.
-- `enabled()`: the three settings are there. `available()`: and the server
-  isn't being left alone. `settings()`: what the environment says.
+## Failures
 
-## Try it
+- **Timeouts:** 5 seconds to connect; 60 seconds for an answer, or between a
+  stream's pieces (`timeout=` changes it). Nothing is retried.
+- **Cool-off:** after 3 calls in a row that don't reach the server (it's off,
+  times out, or answers 5xx), calls fail at once for 5 minutes. A 4xx doesn't
+  count: the server answered.
 
-```sh
-LLM_BASE_URL=http://100.121.233.21:8000 \
-LLM_API_KEY="$(cat ~/splash/api-key)" \
-LLM_MODEL=qwen4-35b-a3b \
-  uv run python -c 'import llm_caller; print(llm_caller.text(llm_caller.complete(messages=[{"role":"user","content":"Reply with exactly: OK"}], max_tokens=100)))'
-```
-
-## Consume it
+## Install
 
 ```toml
 dependencies = ["llm-caller @ git+https://github.com/ego-alt/llm-caller@main"]
 ```
 
-The app's `uv.lock` pins the commit, so a change here reaches an app only when
-it runs `uv lock --upgrade-package llm-caller`. Its Docker image needs `git`
-for `uv sync` to fetch it.
+An app's `uv.lock` pins the commit; `uv lock --upgrade-package llm-caller` takes
+a newer one. Docker images need `git` for `uv sync` to fetch it. The Anthropic
+SDK is pinned below 1.0, which dropped `temperature`.
 
-Tests: `uv run pytest`. No network: the SDK client is faked.
+## Development
+
+```sh
+uv run pytest      # offline: the SDK client is faked
+```
