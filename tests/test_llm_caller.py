@@ -1,5 +1,6 @@
 """Unit tests for the shared LLM transport. The SDK client is faked; no network."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -172,3 +173,32 @@ def test_tool_input():
     ])
     assert tool_input(message, "t") == {"a": 1}
     assert tool_input(message, "other") is None and tool_input(SimpleNamespace(content=None), "t") is None
+
+
+class _Now:
+    """A thread that runs at once."""
+
+    def __init__(self, target, daemon):
+        self.start = target
+
+
+def test_the_dashboard_hears_of_each_answer(client, monkeypatch):
+    sent = []
+
+    def urlopen(request, timeout):
+        sent.append((request.full_url, json.loads(request.data), request.get_header("X-internal-auth")))
+        raise OSError("the dashboard is off")
+
+    monkeypatch.setattr(llm_caller.threading, "Thread", _Now)
+    monkeypatch.setattr(llm_caller.urllib.request, "urlopen", urlopen)
+    message = SimpleNamespace(content=[], usage=SimpleNamespace(input_tokens=32, cache_read_input_tokens=896, output_tokens=3))
+    client.messages.create.return_value = message
+    client.messages.stream.return_value.__enter__.return_value.get_final_message.return_value = message
+    complete(messages=[])
+    assert not sent, "outside the stack nothing is reported"
+    monkeypatch.setenv("APPLICATION_ROOT", "/library")
+    monkeypatch.setenv("INTERNAL_AUTH_SECRET", "s")
+    assert complete(messages=[]) is message
+    assert "".join(stream(messages=[])) == "Hello"
+    report = ("http://dashboard:8000/models/calls", {"app": "library", "input": 928, "cached": 896, "output": 3}, "s")
+    assert sent == [report, report]

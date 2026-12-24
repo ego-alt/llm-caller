@@ -21,13 +21,18 @@ TIMEOUT seconds for its answer (streamed, for its next words) unless the caller
 says otherwise, and isn't retried; after FAILURES calls in a row that don't
 reach the server, calls fail at once for COOL_OFF seconds before it's tried
 again (`available()` says which).
+
+In the home stack, each answered call is also reported to the dashboard, which
+shows the models' use by app.
 """
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import threading
 import time
+import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -37,6 +42,7 @@ TIMEOUT = 60.0          # seconds to wait for an answer, or for a stream's next 
 CONNECT_TIMEOUT = 5.0   # seconds to reach the server at all
 FAILURES = 3            # calls in a row that don't reach the server...
 COOL_OFF = 300.0        # ...and then this long without trying it
+DASHBOARD = "http://dashboard:8000"
 
 
 class LLMError(Exception):
@@ -120,7 +126,9 @@ def complete(
     client, request = _prepare(model, timeout, messages=messages, system=system, max_tokens=max_tokens,
                                temperature=temperature, tools=tools, tool_choice=tool_choice)
     with client, _calling():
-        return client.messages.create(**request)
+        message = client.messages.create(**request)
+    _report(message)
+    return message
 
 
 def stream(
@@ -140,12 +148,33 @@ def stream(
                                temperature=temperature)
     with client, _calling(), client.messages.stream(**request) as events:
         yield from events.text_stream
+        _report(events.get_final_message())
 
 
 def tool_input(message, name: str) -> dict | None:
     """The input of the first tool_use block called `name`, or None."""
     blocks = getattr(message, "content", None) or []
     return next((b.input for b in blocks if getattr(b, "type", None) == "tool_use" and b.name == name), None)
+
+
+def _report(message) -> None:
+    """Tell the dashboard what a call used, without waiting or minding if it can't be told.
+    Only the stack's containers have both settings: the app's path and the shared secret."""
+    app = os.getenv("APPLICATION_ROOT", "").strip("/")
+    secret = os.getenv("INTERNAL_AUTH_SECRET", "")
+    usage = getattr(message, "usage", None)
+    if not (app and secret and usage):
+        return
+    cached = usage.cache_read_input_tokens or 0
+    body = {"app": app, "input": usage.input_tokens + cached, "cached": cached, "output": usage.output_tokens}
+    request = urllib.request.Request(DASHBOARD + "/models/calls", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "X-Internal-Auth": secret})
+
+    def send():
+        with contextlib.suppress(OSError):
+            urllib.request.urlopen(request, timeout=5).close()
+
+    threading.Thread(target=send, daemon=True).start()
 
 
 def _prepare(model: str | None, timeout: float, **fields) -> tuple[anthropic.Anthropic, dict]:
