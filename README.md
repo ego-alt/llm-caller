@@ -40,6 +40,24 @@ if llm_caller.enabled():
         print(piece, end="")
 ```
 
+## Speech
+
+`llm_caller.speech` calls the mini's [Speech](~/speech) server, OpenAI's audio API on
+port 8001, with only the standard library.
+
+| Variable | Value |
+|---|---|
+| `SPEECH_BASE_URL` | `http://100.121.233.21:8001` |
+| `SPEECH_API_KEY` | Splash's key; `LLM_API_KEY` is used when it isn't set |
+
+| Function | Returns |
+|---|---|
+| `speech.transcribe(audio, filename="audio.wav", timeout=300)` | The words in a recording (WAV, m4a, mp3...) |
+| `speech.speak(text, voice="", format="wav", timeout=300)` | The text read out, as WAV or `mp4` (Opus) |
+| `speech.enabled()` | Whether the URL and a key are set |
+
+Failures are `LLMError`s as above; `Unreachable` when it's off, in lab mode or failing.
+
 ## Failures
 
 - **Timeouts:** 5 seconds to connect; 60 seconds for an answer, or between a
