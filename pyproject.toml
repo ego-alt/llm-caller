@@ -16,3 +16,5 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-root = ""
 module-name = "llm_caller"
+[tool.ruff]
+line-length = 120
