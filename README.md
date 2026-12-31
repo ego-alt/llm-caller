@@ -66,12 +66,11 @@ Failures are `LLMError`s as above; `Unreachable` when it's off, in lab mode or f
   times out, or answers 5xx), calls fail at once for 5 minutes. A 4xx doesn't
   count: the server answered.
 
-## Reporting
+## Counting
 
-Where `APPLICATION_ROOT` and `INTERNAL_AUTH_SECRET` are set (the home stack's
-containers), each answered call's tokens go to the dashboard, for Monitor →
-Models. It happens in the background; if the dashboard is off, the call isn't
-counted there and nothing else changes.
+Where `APPLICATION_ROOT` is set (the home stack's containers), each call names
+the app in an `X-Home-App` header. Splash's meter counts every call it answers
+by that name, for Monitor → Models; the caller sends nothing else.
 
 ## Install
 

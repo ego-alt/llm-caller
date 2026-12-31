@@ -22,18 +22,17 @@ says otherwise, and isn't retried; after FAILURES calls in a row that don't
 reach the server, calls fail at once for COOL_OFF seconds before it's tried
 again (`available()` says which).
 
-In the home stack, each answered call is also reported to the dashboard, which
-shows the models' use by app.
+In the home stack, each call names its app (APPLICATION_ROOT) in an X-Home-App
+header, by which Splash's meter counts the models' use for the dashboard.
 """
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import threading
 import time
-import urllib.request
 from collections.abc import Iterator
+from urllib.parse import quote
 from dataclasses import dataclass
 
 import anthropic
@@ -42,7 +41,6 @@ TIMEOUT = 60.0          # seconds to wait for an answer, or for a stream's next 
 CONNECT_TIMEOUT = 5.0   # seconds to reach the server at all
 FAILURES = 3            # calls in a row that don't reach the server...
 COOL_OFF = 300.0        # ...and then this long without trying it
-DASHBOARD = "http://dashboard:8000"
 
 
 class LLMError(Exception):
@@ -126,9 +124,7 @@ def complete(
     client, request = _prepare(model, timeout, messages=messages, system=system, max_tokens=max_tokens,
                                temperature=temperature, tools=tools, tool_choice=tool_choice)
     with client, _calling():
-        message = client.messages.create(**request)
-    _report(message)
-    return message
+        return client.messages.create(**request)
 
 
 def stream(
@@ -148,33 +144,12 @@ def stream(
                                temperature=temperature)
     with client, _calling(), client.messages.stream(**request) as events:
         yield from events.text_stream
-        _report(events.get_final_message())
 
 
 def tool_input(message, name: str) -> dict | None:
     """The input of the first tool_use block called `name`, or None."""
     blocks = getattr(message, "content", None) or []
     return next((b.input for b in blocks if getattr(b, "type", None) == "tool_use" and b.name == name), None)
-
-
-def _report(message) -> None:
-    """Tell the dashboard what a call used, without waiting or minding if it can't be told.
-    Only the stack's containers have both settings: the app's path and the shared secret."""
-    app = os.getenv("APPLICATION_ROOT", "").strip("/")
-    secret = os.getenv("INTERNAL_AUTH_SECRET", "")
-    usage = getattr(message, "usage", None)
-    if not (app and secret and usage):
-        return
-    cached = usage.cache_read_input_tokens or 0
-    body = {"app": app, "input": usage.input_tokens + cached, "cached": cached, "output": usage.output_tokens}
-    request = urllib.request.Request(DASHBOARD + "/models/calls", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json", "X-Internal-Auth": secret})
-
-    def send():
-        with contextlib.suppress(OSError):
-            urllib.request.urlopen(request, timeout=5).close()
-
-    threading.Thread(target=send, daemon=True).start()
 
 
 def _prepare(model: str | None, timeout: float, **fields) -> tuple[anthropic.Anthropic, dict]:
@@ -188,8 +163,10 @@ def _prepare(model: str | None, timeout: float, **fields) -> tuple[anthropic.Ant
             raise LLMError(f"{name} is not set")
     if wait := _cool_off.remaining():
         raise Unreachable(f"{s.base_url} isn't answering; trying it again in {wait:.0f}s")
+    app = os.getenv("APPLICATION_ROOT", "").strip("/")
     client = anthropic.Anthropic(api_key=s.api_key, base_url=s.base_url, max_retries=0,
-                                 timeout=anthropic.Timeout(timeout, connect=CONNECT_TIMEOUT))
+                                 timeout=anthropic.Timeout(timeout, connect=CONNECT_TIMEOUT),
+                                 default_headers={"X-Home-App": quote(app)} if app else None)
     return client, {"model": model} | {name: value for name, value in fields.items() if value is not None}
 
 
