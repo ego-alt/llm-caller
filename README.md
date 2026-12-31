@@ -1,76 +1,31 @@
 # llm-caller
 
-The home stack's LLM client. Library, tapes and situation's tools call the model
-through it, so changing the model is an `.env` edit. The model is qwen on the
-Mac mini's [Splash](https://github.com/incoai/splash) server, through its
-Anthropic-compatible `/v1/messages`.
-
-## Settings
+The home stack's model client. Library, Tapes and Situation's tools call the model through it, so changing the model is an `.env` edit. The model is Qwen on the Mac mini's Splash server, through its Anthropic-compatible `/v1/messages`.
 
 | Variable | Value |
 |---|---|
-| `LLM_BASE_URL` | The model server: `http://100.121.233.21:8000` (the mini, over Tailscale) |
-| `LLM_API_KEY` | Its key (on the mini: `~/splash/api-key`) |
-| `LLM_MODEL` | The model it serves, e.g. `qwen4-35b-a3b` |
+| `LLM_BASE_URL` | `http://100.121.233.21:8000` (the mini, over Tailscale) |
+| `LLM_API_KEY` | `~/splash/api-key` on the mini |
+| `LLM_MODEL` | e.g. `qwen4-35b-a3b` |
 
-All three are required. Without them `enabled()` is false and every call raises
-`LLMError`; there is no default server.
+All three are required; there is no default server.
 
 ## API
 
 | Function | Returns |
 |---|---|
-| `complete(messages=..., system=, max_tokens=1000, temperature=, tools=, tool_choice=, model=, timeout=)` | One answer, whole: the SDK's `Message` |
-| `stream(messages=..., system=, max_tokens=1000, temperature=, model=, timeout=)` | The answer's text in pieces, as it's written; closing the generator ends the request |
-| `tool_input(message, name)` | The input of the tool call `name`, or `None` |
-| `enabled()` | Whether the three settings are set |
-| `available()` | Whether it's enabled and not cooling off (below) |
-| `settings()` | The three settings |
+| `complete(messages=..., system=, max_tokens=1000, temperature=, tools=, tool_choice=, model=, timeout=)` | The SDK's `Message` |
+| `stream(messages=..., system=, max_tokens=1000, temperature=, model=, timeout=)` | The text in pieces; closing the generator ends the request |
+| `tool_input(message, name)` | The input of tool call `name`, or `None` |
+| `enabled()`, `available()`, `settings()` | Whether it's set; whether it's set and not cooling off; the three settings |
 
-Arguments left as `None` aren't sent, so the server's defaults apply. `model`
-overrides `LLM_MODEL` for one call. Every failure raises `LLMError`; when the
-server gave no answer (off, timed out, 5xx, cooling off) it's `Unreachable`, a
-kind of `LLMError` worth trying again later.
+Arguments left as `None` aren't sent. Every failure raises `LLMError`; `Unreachable` (off, timed out, 5xx, cooling off) is the kind worth retrying later. Timeouts are 5 s to connect and 60 s for an answer or between stream pieces; nothing is retried. After 3 unreachable calls in a row, calls fail at once for 5 minutes.
 
-```python
-import llm_caller
-
-if llm_caller.enabled():
-    for piece in llm_caller.stream(messages=[{"role": "user", "content": "Tell me about tides"}]):
-        print(piece, end="")
-```
+Where `APPLICATION_ROOT` is set, each call names the app in `X-Home-App`, which Splash's meter counts for Monitor → Models.
 
 ## Speech
 
-`llm_caller.speech` calls the mini's [Speech](~/speech) server, OpenAI's audio API on
-port 8001, with only the standard library.
-
-| Variable | Value |
-|---|---|
-| `SPEECH_BASE_URL` | `http://100.121.233.21:8001` |
-| `SPEECH_API_KEY` | Splash's key; `LLM_API_KEY` is used when it isn't set |
-
-| Function | Returns |
-|---|---|
-| `speech.transcribe(audio, filename="audio.wav", timeout=300)` | The words in a recording (WAV, m4a, mp3...) |
-| `speech.speak(text, voice="", format="wav", timeout=300)` | The text read out, as WAV or `mp4` (Opus) |
-| `speech.enabled()` | Whether the URL and a key are set |
-
-Failures are `LLMError`s as above; `Unreachable` when it's off, in lab mode or failing.
-
-## Failures
-
-- **Timeouts:** 5 seconds to connect; 60 seconds for an answer, or between a
-  stream's pieces (`timeout=` changes it). Nothing is retried.
-- **Cool-off:** after 3 calls in a row that don't reach the server (it's off,
-  times out, or answers 5xx), calls fail at once for 5 minutes. A 4xx doesn't
-  count: the server answered.
-
-## Counting
-
-Where `APPLICATION_ROOT` is set (the home stack's containers), each call names
-the app in an `X-Home-App` header. Splash's meter counts every call it answers
-by that name, for Monitor → Models; the caller sends nothing else.
+`llm_caller.speech` calls the mini's Speech server (port 8001) with only the standard library: `transcribe(audio, filename="audio.wav", timeout=300)` gives the words, `speak(text, voice="", format="wav", timeout=300)` the audio (WAV or `mp4`), `enabled()` whether it's set. Settings: `SPEECH_BASE_URL` (`http://100.121.233.21:8001`) and `SPEECH_API_KEY` (falls back to `LLM_API_KEY`).
 
 ## Install
 
@@ -78,12 +33,4 @@ by that name, for Monitor → Models; the caller sends nothing else.
 dependencies = ["llm-caller @ git+https://github.com/ego-alt/llm-caller@main"]
 ```
 
-An app's `uv.lock` pins the commit; `uv lock --upgrade-package llm-caller` takes
-a newer one. Docker images need `git` for `uv sync` to fetch it. The Anthropic
-SDK is pinned below 1.0, which dropped `temperature`.
-
-## Development
-
-```sh
-uv run pytest      # offline: the SDK client is faked
-```
+`uv lock --upgrade-package llm-caller` takes a newer commit. Docker images need `git` for `uv sync`. The Anthropic SDK is pinned below 1.0, which dropped `temperature`. Tests: `uv run pytest` (offline).
